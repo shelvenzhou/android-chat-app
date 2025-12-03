@@ -1,6 +1,7 @@
 package com.example.androidchatapp.tee
 
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -13,6 +14,164 @@ data class TeeVerificationResult(
 )
 
 object TeeVerifier {
+
+    /**
+     * Verify NVIDIA NRAS response format: [["JWT","token"], {"GPU-0":"token"}]
+     */
+    fun verifyNvidiaResponse(nvidiaResponse: String, attestationReport: JSONObject): TeeVerificationResult {
+        val sb = StringBuilder()
+        var isSecure = true
+        var nvidiaDetails = ""
+
+        try {
+            val jsonArray = JSONArray(nvidiaResponse)
+
+            sb.append("=== NVIDIA NRAS Verification ===\n\n")
+
+            // Parse first element: ["JWT", "overall_token"]
+            if (jsonArray.length() > 0) {
+                val firstElement = jsonArray.getJSONArray(0)
+                if (firstElement.length() >= 2) {
+                    val overallJwt = firstElement.getString(1)
+                    sb.append("Overall Attestation JWT:\n")
+                    val overallPayload = decodeJwtPayload(overallJwt)
+                    if (overallPayload != null) {
+                        sb.append(formatJwtPayload(overallPayload))
+                        nvidiaDetails += "Overall JWT:\n${formatJwtPayload(overallPayload)}\n"
+
+                        // Check overall attestation result
+                        val overallResult = overallPayload.optBoolean("x-nvidia-overall-att-result", false)
+                        if (!overallResult) {
+                            sb.append("\n⚠️ WARNING: Overall attestation result is false\n")
+                            isSecure = false
+                        }
+                    } else {
+                        sb.append("  Failed to decode overall JWT\n")
+                        isSecure = false
+                    }
+                }
+            }
+
+            // Parse second element: {"GPU-0": "token", ...}
+            if (jsonArray.length() > 1) {
+                val gpuJwts = jsonArray.getJSONObject(1)
+                sb.append("\n=== GPU-Specific Verification ===\n")
+
+                val keys = gpuJwts.keys()
+                while (keys.hasNext()) {
+                    val gpuKey = keys.next()
+                    val gpuJwt = gpuJwts.getString(gpuKey)
+
+                    sb.append("\n$gpuKey JWT:\n")
+                    val gpuPayload = decodeJwtPayload(gpuJwt)
+                    if (gpuPayload != null) {
+                        sb.append(formatJwtPayload(gpuPayload))
+                        nvidiaDetails += "\n$gpuKey JWT:\n${formatJwtPayload(gpuPayload)}\n"
+
+                        // Check for errors in GPU JWT
+                        if (gpuPayload.has("x-nvidia-error-details")) {
+                            sb.append("\n❌ ERROR: GPU verification failed\n")
+                            val errorDetails = gpuPayload.getJSONObject("x-nvidia-error-details")
+                            sb.append("  Code: ${errorDetails.optInt("code")}\n")
+                            sb.append("  Status: ${errorDetails.optString("httpStatus")}\n")
+                            sb.append("  Message: ${errorDetails.optString("message")}\n")
+                            sb.append("  Description: ${errorDetails.optString("description")}\n")
+                            isSecure = false
+                        }
+                    } else {
+                        sb.append("  Failed to decode $gpuKey JWT\n")
+                        isSecure = false
+                    }
+                }
+            }
+
+        } catch (e: Exception) {
+            sb.append("Failed to parse NVIDIA NRAS response: ${e.message}\n")
+            isSecure = false
+        }
+
+        // Verify Intel Quote
+        val intelQuoteHex = attestationReport.optString("intel_quote")
+        var quoteDetails = ""
+        if (intelQuoteHex.isNotEmpty()) {
+            sb.append("\n=== Intel Quote Verification ===\n")
+            try {
+                val quoteBytes = hexStringToByteArray(intelQuoteHex)
+                val quote = QuoteParser.parse(quoteBytes)
+                sb.append("  Type: ${if (quote.header.teeType == 0x81) "TDX" else "SGX"}\n")
+                sb.append("  MRTD: ${quote.body.mrtd}\n")
+                sb.append("  RTMR0: ${quote.body.rtmr0}\n")
+                sb.append("  RTMR1: ${quote.body.rtmr1}\n")
+                sb.append("  RTMR2: ${quote.body.rtmr2}\n")
+                sb.append("  RTMR3: ${quote.body.rtmr3}\n")
+
+                quoteDetails = "Type: ${if (quote.header.teeType == 0x81) "TDX" else "SGX"}\n" +
+                        "MRTD: ${quote.body.mrtd}\n" +
+                        "RTMR0: ${quote.body.rtmr0}\n" +
+                        "RTMR1: ${quote.body.rtmr1}\n" +
+                        "RTMR2: ${quote.body.rtmr2}\n" +
+                        "RTMR3: ${quote.body.rtmr3}"
+            } catch (e: Exception) {
+                sb.append("  Failed to parse quote: ${e.message}\n")
+                isSecure = false
+            }
+        } else {
+            sb.append("\n=== Intel Quote ===\n")
+            sb.append("Intel Quote Missing.\n")
+            isSecure = false
+        }
+
+        return TeeVerificationResult(isSecure, sb.toString(), nvidiaDetails, quoteDetails)
+    }
+
+    /**
+     * Decode JWT payload (middle section between dots)
+     */
+    private fun decodeJwtPayload(jwt: String): JSONObject? {
+        return try {
+            val parts = jwt.split(".")
+            if (parts.size >= 2) {
+                val payload = String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP))
+                JSONObject(payload)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Format JWT payload for display
+     */
+    private fun formatJwtPayload(payload: JSONObject): String {
+        val sb = StringBuilder()
+        val keys = payload.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = payload.get(key)
+
+            // Format nested objects nicely
+            if (value is JSONObject) {
+                sb.append("  $key:\n")
+                val nestedKeys = value.keys()
+                while (nestedKeys.hasNext()) {
+                    val nestedKey = nestedKeys.next()
+                    val nestedValue = value.get(nestedKey)
+                    if (nestedValue is JSONArray) {
+                        sb.append("    $nestedKey: ${nestedValue.toString()}\n")
+                    } else {
+                        sb.append("    $nestedKey: $nestedValue\n")
+                    }
+                }
+            } else if (value is JSONArray) {
+                sb.append("  $key: ${value.toString()}\n")
+            } else {
+                sb.append("  $key: $value\n")
+            }
+        }
+        return sb.toString()
+    }
 
     fun verify(attestationReport: JSONObject): TeeVerificationResult {
         val sb = StringBuilder()

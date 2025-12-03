@@ -8,6 +8,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.androidchatapp.network.ChatRequest
 import com.example.androidchatapp.network.Message
+import com.example.androidchatapp.network.NvidiaAttestRequest
+import com.example.androidchatapp.network.NvidiaEvidence
+import com.example.androidchatapp.network.NvidiaService
 import com.example.androidchatapp.network.OpenAIService
 import com.example.androidchatapp.network.RedpillService
 import com.example.androidchatapp.tee.TeeVerifier
@@ -41,6 +44,7 @@ class ChatViewModel : ViewModel() {
     
     private var openAIService: OpenAIService? = null
     private val redpillService: RedpillService
+    private val nvidiaService: NvidiaService
 
     init {
         // Initialize Redpill Service (fixed URL)
@@ -49,7 +53,21 @@ class ChatViewModel : ViewModel() {
             .addConverterFactory(GsonConverterFactory.create())
             .build()
         redpillService = redpillRetrofit.create(RedpillService::class.java)
-        
+
+        // Initialize NVIDIA NRAS Service
+        val logging = HttpLoggingInterceptor()
+        logging.setLevel(HttpLoggingInterceptor.Level.BODY)
+        val nvidiaClient = OkHttpClient.Builder()
+            .addInterceptor(logging)
+            .build()
+
+        val nvidiaRetrofit = Retrofit.Builder()
+            .baseUrl("https://nras.attestation.nvidia.com/")
+            .client(nvidiaClient)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+        nvidiaService = nvidiaRetrofit.create(NvidiaService::class.java)
+
         // Initialize OpenAI Service with default
         updateOpenAIService()
     }
@@ -134,39 +152,100 @@ class ChatViewModel : ViewModel() {
         isVerifying = true
         verificationStatus = "Verifying..."
         verificationDetails = ""
-        
+
         viewModelScope.launch {
             try {
                 // 1. Get Models
                 val modelsResponse = redpillService.getModels()
                 // Find model that matches the configured model ID
                 val matchingModel = modelsResponse.data.find { it.id == model }
-                
+
                 if (matchingModel != null) {
-                    // 2. Get Attestation Report
+                    // 2. Get Attestation Report from Redpill
                     val responseBody = redpillService.getAttestationReport(matchingModel.id)
                     val jsonString = responseBody.string()
                     val reportJson = JSONObject(jsonString)
-                    
-                    // 3. Verify using TeeVerifier
-                    val result = TeeVerifier.verify(reportJson)
-                    
-                    if (result.isSecure) {
-                        verificationStatus = "Verified (Secure TEE)"
-                        verificationDetails = "Verification Result:\n${result.details}\n\nNvidia Payload:\n${result.nvidiaPayload}\n\nIntel Quote:\n${result.intelQuote}"
+
+                    // 3. Extract NVIDIA payload (certificate and evidence)
+                    // nvidia_payload is stored as a string, not an object
+                    var nvidiaPayloadJson: JSONObject? = reportJson.optJSONObject("nvidia_payload")
+                    if (nvidiaPayloadJson == null) {
+                        val nvidiaPayloadStr = reportJson.optString("nvidia_payload")
+                        if (nvidiaPayloadStr.isNotEmpty()) {
+                            try {
+                                nvidiaPayloadJson = JSONObject(nvidiaPayloadStr)
+                            } catch (e: Exception) {
+                                verificationStatus = "Verification Failed"
+                                verificationDetails = "Failed to parse nvidia_payload: ${e.message}"
+                                isVerifying = false
+                                return@launch
+                            }
+                        }
+                    }
+
+                    if (nvidiaPayloadJson != null) {
+                        // 4. Prepare NVIDIA NRAS request
+                        // Extract nonce directly from nvidia_payload
+                        val nonce = nvidiaPayloadJson.optString("nonce", "")
+                        val arch = nvidiaPayloadJson.optString("arch", "HOPPER")
+
+                        val evidenceList = mutableListOf<NvidiaEvidence>()
+                        val evidenceArray = nvidiaPayloadJson.optJSONArray("evidence_list")
+
+                        if (evidenceArray != null) {
+                            for (i in 0 until evidenceArray.length()) {
+                                val evidenceObj = evidenceArray.getJSONObject(i)
+                                val certificate = evidenceObj.optString("certificate", "")
+                                val evidence = evidenceObj.optString("evidence", "")
+                                if (certificate.isNotEmpty() && evidence.isNotEmpty()) {
+                                    evidenceList.add(NvidiaEvidence(certificate, evidence))
+                                }
+                            }
+                        }
+
+                        // Validate that we have a nonce
+                        if (nonce.isEmpty()) {
+                            verificationStatus = "Verification Failed"
+                            verificationDetails = "No nonce found in nvidia_payload"
+                            isVerifying = false
+                            return@launch
+                        }
+
+                        // 5. Send to NVIDIA NRAS for verification
+                        val nvidiaRequest = NvidiaAttestRequest(
+                            nonce = nonce,
+                            arch = arch,
+                            evidence_list = evidenceList
+                        )
+
+                        val nvidiaResponse = nvidiaService.attestGpu(request = nvidiaRequest)
+                        val nvidiaResponseString = nvidiaResponse.string()
+
+                        // 6. Verify using TeeVerifier with NVIDIA NRAS response
+                        val result = TeeVerifier.verifyNvidiaResponse(nvidiaResponseString, reportJson)
+
+                        if (result.isSecure) {
+                            verificationStatus = "Verified (Secure TEE)"
+                            verificationDetails = result.details
+                        } else {
+                            verificationStatus = "Verification Failed"
+                            verificationDetails = result.details
+                        }
                     } else {
-                        verificationStatus = "Verification Failed"
-                        verificationDetails = result.details
+                        verificationStatus = "Verification Failed: No NVIDIA payload found"
+                        verificationDetails = "The attestation report does not contain nvidia_payload"
                     }
                 } else {
                     verificationStatus = "Verification Failed: Model not found"
                 }
             } catch (e: Exception) {
                 verificationStatus = "Verification Error: ${e.message}"
+                verificationDetails = "Error details:\n${e.stackTraceToString()}"
                 e.printStackTrace()
             } finally {
                 isVerifying = false
             }
         }
     }
+
 }

@@ -36,19 +36,79 @@ class TeeVerifierTest {
     fun testQuoteParsing() {
         val quoteBytes = TeeVerifier.hexStringToByteArray(intelQuote)
         val quote = QuoteParser.parse(quoteBytes)
-        
+
         assertNotNull(quote)
         assertEquals("Version should be 4", 4.toShort(), quote.header.version)
         assertEquals("TEE Type should be 0x81 (TDX)", 0x81, quote.header.teeType)
-        
+
         // Verify MRTD
         val expectedMrtd = "b24d3b24e9e3c16012376b52362ca09856c4adecb709d5fac33addf1c47e193da075b125b6c364115771390a5461e217"
         assertEquals(expectedMrtd, quote.body.mrtd)
-        
+
         // Verify RTMR0
         val expectedRtmr0 = "9c5b956e5f1ac6a5f5e5af71316df9bc019df01a6ff1e1a71d2b6aa52a0ee0d63a9f2a0213a8450ef269071f85e360d4"
         assertEquals(expectedRtmr0, quote.body.rtmr0)
     }
 
+    @Test
+    fun testNvidiaResponseVerification() {
+        // Simulated NVIDIA NRAS response format: [["JWT","token"], {"GPU-0":"token"}]
+        // This simulates a successful verification with x-nvidia-overall-att-result = true
+        val nvidiaResponse = """
+        [
+            ["JWT","eyJraWQiOiJudi1lYXQta2lkLXByb2QtMjAyNTEyMDExOTMxMzIyNDMtNjQ1NTYyMWQtMGY3ZC00MzA2LTkzYzctNjFjOTI4M2ZkZTMyIiwiYWxnIjoiRVMzODQifQ.eyJzdWIiOiJOVklESUEtUExBVEZPUk0tQVRURVNUQVRJT04iLCJ4LW52aWRpYS12ZXIiOiIyLjAiLCJuYmYiOjE3NjQ3Mjc0NTYsImlzcyI6Imh0dHBzOi8vbnJhcy5hdHRlc3RhdGlvbi5udmlkaWEuY29tIiwieC1udmlkaWEtb3ZlcmFsbC1hdHQtcmVzdWx0Ijp0cnVlLCJzdWJtb2RzIjp7IkdQVS0wIjpbIkRJR0VTVCIsWyJTSEEtMjU2IiwiZTExODk4MWFiZGMwZWE5OWExYjY5YzE3NDIxMDU0ZWY5ZmQ0NTQwMjk0ZmVjYjcyYzUxMDE5ZTc5NTk4YzdjMSJdXX0sImVhdF9ub25jZSI6IjQ3YmJmYzUwZTFhYTI0M2Q0MGUyNjMwOGVlZTI4ZDRmNjUxMWYyZjg1OGVkOWYxOWEzM2UwZDJiNjg0MjBlNDgiLCJleHAiOjE3NjQ3MzEwNTYsImlhdCI6MTc2NDcyNzQ1NiwianRpIjoiZjNiMDA3NDgtOWI4Mi00MDIxLTg4ODctMzViZjMzODkwMzc2In0.i52NyxwSVz2a6yyEcuOux1QAnvWq8t_lYs_-HLbZeV5Xwls9d1QxGObmuZjJnwiIQdosNt-HJjd6XYj0ANG3HdA83cCqwtqvoEmoiwNweshhL6ULu-cikzrY7mkVXax9"],
+            {"GPU-0":"eyJraWQiOiJudi1lYXQta2lkLXByb2QtMjAyNTEyMDExOTMxMzIyNDMtNjQ1NTYyMWQtMGY3ZC00MzA2LTkzYzctNjFjOTI4M2ZkZTMyIiwiYWxnIjoiRVMzODQifQ.eyJpc3MiOiJodHRwczovL25yYXMuYXR0ZXN0YXRpb24ubnZpZGlhLmNvbSIsIm5iZiI6MTc2NDcyNzQ1NiwiZXhwIjoxNzY0NzMxMDU2LCJpYXQiOjE3NjQ3Mjc0NTYsImp0aSI6ImE3MGE2YjE1LTBiZTMtNGJiZC1iYTFiLTM4YjlhOWYxNDZjMSIsImRldmljZUlkIjoiR1BVLTAiLCJzdGF0dXMiOiJ2ZXJpZmllZCJ9.example_signature"}
+        ]
+        """.trimIndent()
+
+        val reportJson = JSONObject()
+        reportJson.put("intel_quote", intelQuote)
+        reportJson.put("nvidia_payload", nvidiaPayload)
+
+        val result = TeeVerifier.verifyNvidiaResponse(nvidiaResponse, reportJson)
+
+        // Verify the function runs and produces output
+        assertNotNull("Result should not be null", result)
+        assertNotNull("Details should not be null", result.details)
+        assertTrue("Details should not be empty", result.details.isNotEmpty())
+
+        // Verify the result contains basic structure
+        assertTrue("Details should contain 'NVIDIA NRAS Verification'", result.details.contains("NVIDIA NRAS Verification"))
+        assertTrue("Details should contain 'Overall Attestation JWT'", result.details.contains("Overall Attestation JWT"))
+        assertTrue("Details should contain 'GPU-Specific Verification'", result.details.contains("GPU-Specific Verification"))
+
+        // Verify Intel Quote is also processed
+        assertTrue("Details should contain 'Intel Quote Verification'", result.details.contains("Intel Quote Verification"))
+        assertTrue("Details should contain 'RTMR0'", result.details.contains("RTMR0"))
+    }
+
+    @Test
+    fun testNvidiaResponseVerificationWithError() {
+        // Simulated NVIDIA NRAS response with GPU verification error (RIM bundle not found)
+        val nvidiaResponseWithError = """
+        [
+            ["JWT","eyJraWQiOiJudi1lYXQta2lkLXByb2QtMjAyNTEyMDExOTMxMzIyNDMtNjQ1NTYyMWQtMGY3ZC00MzA2LTkzYzctNjFjOTI4M2ZkZTMyIiwiYWxnIjoiRVMzODQifQ.eyJzdWIiOiJOVklESUEtUExBVEZPUk0tQVRURVNUQVRJT04iLCJ4LW52aWRpYS12ZXIiOiIyLjAiLCJuYmYiOjE3NjQ3Mjc0NTYsImlzcyI6Imh0dHBzOi8vbnJhcy5hdHRlc3RhdGlvbi5udmlkaWEuY29tIiwieC1udmlkaWEtb3ZlcmFsbC1hdHQtcmVzdWx0IjpmYWxzZSwiZWF0X25vbmNlIjoiNDdiYmZjNTBlMWFhMjQzZDQwZTI2MzA4ZWVlMjhkNGY2NTExZjJmODU4ZWQ5ZjE5YTMzZTBkMmI2ODQyMGU0OCIsImV4cCI6MTc2NDczMTA1NiwiaWF0IjoxNzY0NzI3NDU2LCJqdGkiOiJmM2IwMDc0OC05YjgyLTQwMjEtODg4Ny0zNWJmMzM4OTAzNzYifQ.example_signature"],
+            {"GPU-0":"eyJraWQiOiJudi1lYXQta2lkLXByb2QtMjAyNTEyMDExOTMxMzIyNDMtNjQ1NTYyMWQtMGY3ZC00MzA2LTkzYzctNjFjOTI4M2ZkZTMyIiwiYWxnIjoiRVMzODQifQ.eyJpc3MiOiJodHRwczovL25yYXMuYXR0ZXN0YXRpb24ubnZpZGlhLmNvbSIsIm5iZiI6MTc2NDcyNzQ1NiwiZXhwIjoxNzY0NzMxMDU2LCJpYXQiOjE3NjQ3Mjc0NTYsImp0aSI6ImE3MGE2YjE1LTBiZTMtNGJiZC1iYTFiLTM4YjlhOWYxNDZjMSIsIngtbnZpZGlhLWVycm9yLWRldGFpbHMiOnsiY29kZSI6NTAwOSwiZmllbGROYW1lIjpudWxsLCJodHRwU3RhdHVzIjoiNTAwIElOVEVSTkFMX1NFUlZFUl9FUlJPUiIsImRlc2NyaXB0aW9uIjoiUklNIEJ1bmRsZSBOVl9HUFVfVkJJT1NfRzUyMF8wMjgwXzg5NV85NjAwOUQwMDAyIE5vdCBGb3VuZCBpbiBSSU0gU2VydmljZSwgcGxlYXNlIGNvbnRhY3QgYWRtaW5pc3RyYXRvci4iLCJtZXNzYWdlIjoiUklNX0JVTkRMRV9OT1RfRk9VTkQifX0.example_signature"}
+        ]
+        """.trimIndent()
+
+        val reportJson = JSONObject()
+        reportJson.put("intel_quote", intelQuote)
+        reportJson.put("nvidia_payload", nvidiaPayload)
+
+        val result = TeeVerifier.verifyNvidiaResponse(nvidiaResponseWithError, reportJson)
+
+        // Verify the function runs and produces output
+        assertNotNull("Result should not be null", result)
+        assertNotNull("Details should not be null", result.details)
+        assertTrue("Details should not be empty", result.details.isNotEmpty())
+
+        // Verify the result contains basic structure
+        assertTrue("Details should contain 'Overall Attestation JWT'", result.details.contains("Overall Attestation JWT"))
+        assertTrue("Details should contain 'GPU-Specific Verification'", result.details.contains("GPU-Specific Verification"))
+
+        // Verification should fail due to x-nvidia-overall-att-result being false
+        assertFalse("Verification should fail with error response", result.isSecure)
+    }
 
 }
