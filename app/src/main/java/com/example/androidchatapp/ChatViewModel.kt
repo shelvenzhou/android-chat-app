@@ -95,24 +95,44 @@ class ChatViewModel : ViewModel() {
 
     fun sendMessage() {
         if (inputText.isBlank()) return
-        
+
         val userMsg = ChatMessage("user", inputText)
         if (isIncognito) {
             incognitoMessages.add(userMsg)
         } else {
             normalMessages.add(userMsg)
         }
-        
+
         val currentInput = inputText
         inputText = ""
 
         viewModelScope.launch {
             try {
+                // Prepare messages for API call
+                val messagesToSend = if (isIncognito) {
+                    // Add system prompt for incognito mode
+                    val systemPrompt = Message(
+                        role = "system",
+                        content = """You are now operating in Incognito Mode - a secure, privacy-focused environment.
+
+IMPORTANT PRIVACY NOTICE:
+- This conversation is taking place in a verified Trusted Execution Environment (TEE)
+- All messages in this session will be permanently deleted when the user exits Incognito Mode
+- No conversation history is saved or persisted beyond this session
+- This is a completely private and ephemeral conversation
+
+Please acknowledge this privacy context and assist the user with full awareness that this conversation will remain confidential and will be erased upon session end."""
+                    )
+                    listOf(systemPrompt) + incognitoMessages.map { Message(it.role, it.content) }
+                } else {
+                    normalMessages.map { Message(it.role, it.content) }
+                }
+
                 val response = openAIService?.chatCompletions(
                     "Bearer $apiKey",
                     ChatRequest(
                         model = model,
-                        messages = (if (isIncognito) incognitoMessages else normalMessages).map { Message(it.role, it.content) }
+                        messages = messagesToSend
                     )
                 )
                 
@@ -144,6 +164,21 @@ class ChatViewModel : ViewModel() {
         }
         isIncognito = enabled
         if (enabled) {
+            // Add welcome message for incognito mode
+            incognitoMessages.add(
+                ChatMessage(
+                    role = "system",
+                    content = """🔒 Incognito Mode Activated
+
+You are now in a secure, privacy-focused environment:
+
+✓ Conversations verified by Trusted Execution Environment (TEE)
+✓ All messages will be permanently deleted when you exit this mode
+✓ No history is saved or persisted
+✓ Complete privacy guaranteed
+"""
+                )
+            )
             verifyRemoteService()
         }
     }

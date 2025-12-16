@@ -222,33 +222,62 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
 @Composable
 fun MessageItem(message: com.example.androidchatapp.ChatMessage, isIncognito: Boolean) {
     val isUser = message.role == "user"
-    val alignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
-    val backgroundColor = if (isUser) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
-    }
-    
-    Box(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = alignment
-    ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = backgroundColor),
+    val isSystem = message.role == "system"
+
+    // System messages are centered and styled differently
+    if (isSystem) {
+        Box(
             modifier = Modifier
-                .padding(4.dp)
-                .widthIn(max = 280.dp)
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.padding(8.dp)) {
-                Text(
-                    text = message.role,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth(0.9f)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                }
+            }
+        }
+    } else {
+        // Regular user/assistant messages
+        val alignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+        val backgroundColor = if (isUser) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer
+        }
+
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = alignment
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = backgroundColor),
+                modifier = Modifier
+                    .padding(4.dp)
+                    .widthIn(max = 280.dp)
+            ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                    Text(
+                        text = message.role,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
     }
